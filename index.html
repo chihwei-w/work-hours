@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>工時計算小工具</title>
+<meta name="claude:search" content="工時計算小工具：選擇早班、小夜班或大夜班，輸入實際上下班時間，自動扣除休息時間並算出正常工時與加班時數。介面簡潔，可勾選哪些休息要扣除。類似打卡工時與加班計算器。">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--text:#1d2330;--muted:#6b7385;--line:#dfe3ea;--accent:#2f6fed;--ot:#d9622b;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#14171d;--card:#1d222b;--text:#e8ebf1;--muted:#98a1b3;--line:#303744;--accent:#6b9bff;--ot:#ff9a66;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#14171d;--card:#1d222b;--text:#e8ebf1;--muted:#98a1b3;--line:#303744;--accent:#6b9bff;--ot:#ff9a66;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;line-height:1.5}
+main{max-width:520px;margin:0 auto;padding:20px 16px 40px}
+h1{font-size:1.3rem;margin:0 0 14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
+label{display:block;font-size:.85rem;color:var(--muted);margin-bottom:4px}
+select,input[type=text]{width:100%;font-size:1.05rem;padding:9px 10px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--text);box-sizing:border-box}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
+label.br{display:flex;align-items:center;gap:8px;padding:8px 0;border-top:1px solid var(--line);font-size:.95rem;color:var(--text);margin:0}
+label.br:first-child{border-top:0}
+.br span.t{margin-left:auto;color:var(--muted)}
+.res{display:grid;grid-template-columns:1fr 1fr;gap:12px;text-align:center}
+.res div{padding:12px;border-radius:12px;background:var(--bg)}
+.res b{display:block;font-size:1.3rem;font-variant-numeric:tabular-nums}
+.res small{color:var(--muted)}
+.ot b{color:var(--ot)}
+.res em{display:block;font-style:normal;font-size:.8rem;color:var(--muted);margin:2px 0 4px;font-variant-numeric:tabular-nums}
+.tot{grid-column:1/3}
+.note{font-size:.8rem;color:var(--muted);margin:8px 0 0}
+h2{font-size:.95rem;margin:0 0 6px}
+</style>
+</head>
+<body>
+<main>
+<h1>工時計算小工具</h1>
+<div class="card">
+  <label for="shift">班別</label>
+  <select id="shift"></select>
+  <div class="row">
+    <div><label for="tin">實際上班</label><input type="text" id="tin" inputmode="numeric" autocomplete="off" maxlength="5" placeholder="0930"></div>
+    <div><label for="tout">實際下班</label><input type="text" id="tout" inputmode="numeric" autocomplete="off" maxlength="5" placeholder="1320"></div>
+  </div>
+  <p class="note">直接輸入四位數字，例如 0930；Tab 跳下一格，Enter 計算。</p>
+  <p class="note" id="rule"></p>
+</div>
+<div class="card">
+  <h2>休息時間（勾選＝扣除，不計工時）</h2>
+  <div id="breaks"></div>
+</div>
+<div class="card res">
+  <div><b id="reg">–</b><em id="reg2"></em><small>正常工時</small></div>
+  <div class="ot"><b id="ot">–</b><em id="ot2"></em><small>加班</small></div>
+  <div class="tot"><b id="tot">–</b><em id="tot2"></em><small>總計工時（已扣休息）</small></div>
+</div>
+<script>
+const m=(h,mi)=>h*60+mi;
+const SHIFTS={
+  early:{name:"早班",start:m(8,0),end:m(17,10),ot:m(17,30),
+    breaks:[["10:00 休息",m(10,0),m(10,10)],["12:00–12:50 午休",m(12,0),m(12,50)],["15:00 休息",m(15,0),m(15,10)],["17:10–17:30 休息",m(17,10),m(17,30)]],
+    rule:"08:00 上班，17:10 下班；加班從 17:30 起算。"},
+  evening:{name:"小夜班",start:m(17,0),end:m(25,0),ot:m(25,0),
+    breaks:[["20:30–20:50 休息",m(20,30),m(20,50)]],
+    rule:"17:00 上班，01:00 下班；加班從 01:00 起算。"},
+  night:{name:"大夜班",start:m(1,0),end:m(8,0),ot:m(8,0),
+    breaks:[],
+    rule:"01:00 到 08:00（未提供休息與加班規則，加班暫從 08:00 起算）。"}
+};
+const $=id=>document.getElementById(id);
+const fmt=min=>{min=Math.max(0,Math.round(min));return Math.floor(min/60)+" 小時 "+String(min%60).padStart(2,"0")+" 分"};
+const hhmm=min=>{min%=1440;return String(Math.floor(min/60)).padStart(2,"0")+":"+String(min%60).padStart(2,"0")};
+const parse=s=>{const d=(s||"").replace(/\D/g,"");if(!d||d.length>4)return null;let h,mi;if(d.length<=2){h=+d;mi=0}else{h=+d.slice(0,d.length-2);mi=+d.slice(-2)}if(h>23||mi>59)return null;return h*60+mi};
+const fmt3=min=>{min=Math.max(0,Math.round(min));return min+" 分鐘 · "+(min/60).toFixed(2)+" 小時"};
+const ov=(a,b,c,d)=>Math.max(0,Math.min(b,d)-Math.max(a,c));
+const sel=$("shift");
+for(const k in SHIFTS){const o=document.createElement("option");o.value=k;o.textContent=SHIFTS[k].name;sel.appendChild(o)}
+let checks=[];
+function load(){
+  const s=SHIFTS[sel.value];
+  $("tin").value=hhmm(s.start);$("tout").value=hhmm(s.end);
+  $("rule").textContent=s.rule;
+  const box=$("breaks");box.innerHTML="";checks=[];
+  if(!s.breaks.length){box.innerHTML='<p class="note">此班別沒有設定休息時間。</p>'}
+  s.breaks.forEach(function(br){
+    const d=document.createElement("label");d.className="br";
+    const c=document.createElement("input");c.type="checkbox";c.checked=true;c.onchange=calc;checks.push(c);
+    d.appendChild(c);d.appendChild(document.createTextNode(br[0]));
+    const t=document.createElement("span");t.className="t";t.textContent=(br[2]-br[1])+" 分";d.appendChild(t);
+    box.appendChild(d);
+  });
+  calc();
+}
+function calc(){
+  const s=SHIFTS[sel.value];
+  let a=parse($("tin").value),b=parse($("tout").value);
+  if(a===null||b===null)return;
+  if(sel.value==="evening"){if(a<720)a+=1440;if(b<720)b+=1440}
+  else if(b<=a)b+=1440;
+  const brk=s.breaks.filter(function(_,i){return checks[i]&&checks[i].checked});
+  const work=function(x,y){return Math.max(0,y-x)-brk.reduce(function(t,r){return t+ov(x,y,r[1],r[2])},0)};
+  const reg=work(a,Math.max(a,Math.min(b,s.ot)));
+  const ot=b>s.ot?work(Math.max(a,s.ot),b):0;
+  $("reg").textContent=fmt(reg);$("reg2").textContent=fmt3(reg);$("ot").textContent=fmt(ot);$("ot2").textContent=fmt3(ot);$("tot").textContent=fmt(reg+ot);$("tot2").textContent=fmt3(reg+ot);
+}
+sel.onchange=load;
+function fix(e){const el=e.target,v=parse(el.value);if(v!==null)el.value=hhmm(v)}
+["tin","tout"].forEach(function(id){const el=$(id);el.oninput=calc;el.onfocus=function(){el.select()};el.onblur=function(e){fix(e);calc()};el.onkeydown=function(e){if(e.key==="Enter"){e.preventDefault();fix(e);calc()}}});
+load();
+</script>
+</main>
+</body>
+</html>
